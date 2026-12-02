@@ -1,0 +1,192 @@
+name: iot-platform
+
+services:
+  # Broker Kafka en mode KRaft : un seul nœud qui fait broker et contrôleur, pas de ZooKeeper
+  service-kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    hostname: service-kafka
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-MkU3OEVBNTcwNTJENDM2Qk}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@service-kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://service-kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # un seul broker : facteur de réplication 1 partout
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # le topic est créé par service-kafka-init avec 6 partitions, pas à la volée avec 1 partition
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks: [iot-net]
+    restart: unless-stopped
+
+  # Service ponctuel : crée le topic iot.mesures (6 partitions) puis s'arrête
+  service-kafka-init:
+    image: confluentinc/cp-kafka:7.6.0
+    environment:
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-iot.mesures}
+      KAFKA_PARTITIONS: ${KAFKA_PARTITIONS:-6}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        kafka-topics --bootstrap-server service-kafka:9092 --create --if-not-exists \
+          --topic "$$KAFKA_TOPIC" --partitions "$$KAFKA_PARTITIONS" --replication-factor 1
+        kafka-topics --bootstrap-server service-kafka:9092 --describe --topic "$$KAFKA_TOPIC"
+    depends_on:
+      service-kafka: { condition: service_healthy }
+    networks: [iot-net]
+    restart: "no"
+
+  service-producer:
+    build: ./producer
+    environment:
+      - KAFKA_BOOTSTRAP=${KAFKA_BOOTSTRAP:-service-kafka:9092}
+      - KAFKA_TOPIC=${KAFKA_TOPIC:-iot.mesures}
+      - KAFKA_PARTITIONS=${KAFKA_PARTITIONS:-6}
+      - PERIODE_MS=${PERIODE_MS:-500}
+      - ANOMALIE_PERIODE_S=${ANOMALIE_PERIODE_S:-40}
+      - SIMULATION_GRAINE=${SIMULATION_GRAINE:-42}
+    depends_on:
+      service-kafka: { condition: service_healthy }
+      service-kafka-init: { condition: service_completed_successfully }
+    networks: [iot-net]
+    restart: unless-stopped
+
+  service-spark:
+    build: ./spark
+    # pas de container_name : le service doit pouvoir être scalé
+    environment:
+      - KAFKA_BOOTSTRAP=${KAFKA_BOOTSTRAP:-service-kafka:9092}
+      - KAFKA_TOPIC=${KAFKA_TOPIC:-iot.mesures}
+      - KAFKA_PARTITIONS=${KAFKA_PARTITIONS:-6}
+      - MONGO_URL=${MONGO_URL:-mongodb://service-db:27017/iot}
+      - CHECKPOINT_DIR=${CHECKPOINT_DIR:-/checkpoints}
+      - SPARK_INSTANCES=${SPARK_INSTANCES:-1}
+      - SPARK_TRIGGER_S=${SPARK_TRIGGER_S:-5}
+      - REPRISE_S=${REPRISE_S:-180}
+      - MAX_OFFSETS_PAR_LOT=${MAX_OFFSETS_PAR_LOT:-20000}
+    volumes:
+      # les offsets Kafka lus et l'état des fenêtres survivent à un docker kill ou à une reconstruction
+      - spark-checkpoints:/checkpoints
+    depends_on:
+      service-kafka: { condition: service_healthy }
+      service-kafka-init: { condition: service_completed_successfully }
+      service-db: { condition: service_healthy }
+    mem_limit: 1800m
+    networks: [iot-net]
+    restart: unless-stopped
+
+  service-db:
+    image: mongo:7.0
+    # cache WiredTiger limité : tout tient dans une machine de 16 Go
+    command: ["--wiredTigerCacheSizeGB", "0.5"]
+    ports: ["27017:27017"]
+    volumes:
+      # les mesures, agrégats, alertes et la DLQ survivent à la suppression du conteneur
+      - mongo-data:/data/db
+      # index créés au premier démarrage (dossier vide)
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks: [iot-net]
+    restart: unless-stopped
+
+  service-airflow:
+    build: ./airflow
+    ports: ["8080:8080"]
+    environment:
+      - MONGO_URL=${MONGO_URL:-mongodb://service-db:27017/iot}
+      - DATA_LAKE_DIR=${DATA_LAKE_DIR:-/opt/airflow/data-lake}
+      - QUALITE_VOLUME_MIN=${QUALITE_VOLUME_MIN:-1000}
+      - QUALITE_TAUX_DLQ_MAX=${QUALITE_TAUX_DLQ_MAX:-0.02}
+      - AIRFLOW_ADMIN_USER=${AIRFLOW_ADMIN_USER:-admin}
+      - AIRFLOW_ADMIN_PASSWORD=${AIRFLOW_ADMIN_PASSWORD:-admin}
+      - AIRFLOW__CORE__LOAD_EXAMPLES=false
+      - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=false
+      - AIRFLOW__CORE__DEFAULT_TIMEZONE=utc
+      - AIRFLOW__WEBSERVER__WORKERS=2
+      - AIRFLOW__WEBSERVER__EXPOSE_CONFIG=false
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        airflow users create --username "$$AIRFLOW_ADMIN_USER" --password "$$AIRFLOW_ADMIN_PASSWORD" \
+          --firstname Admin --lastname IoT --role Admin --email admin@example.org || true
+        airflow scheduler &
+        exec airflow webserver --port 8080
+    volumes:
+      - data-lake:/opt/airflow/data-lake
+      - airflow-logs:/opt/airflow/logs
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    depends_on:
+      service-db: { condition: service_healthy }
+    networks: [iot-net]
+    restart: unless-stopped
+
+  service-api:
+    build: ./api
+    ports: ["${API_PORT:-3001}:3001"]
+    environment:
+      - MONGO_URL=${MONGO_URL:-mongodb://service-db:27017/iot}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      service-db: { condition: service_healthy }
+    networks: [iot-net]
+    restart: unless-stopped
+
+  # Outil, pas un service permanent : docker compose run --rm service-injecteur
+  service-injecteur:
+    build: ./producer
+    profiles: ["outils"]
+    environment:
+      - KAFKA_BOOTSTRAP=${KAFKA_BOOTSTRAP:-service-kafka:9092}
+      - KAFKA_TOPIC=${KAFKA_TOPIC:-iot.mesures}
+      - MONGO_URL=${MONGO_URL:-mongodb://service-db:27017/iot}
+      - SIMULATION_GRAINE=${SIMULATION_GRAINE:-42}
+    volumes:
+      - ./tests:/app/tests:ro
+    command: ["python", "-u", "tests/inject_edge_cases.py"]
+    depends_on:
+      service-kafka: { condition: service_healthy }
+    networks: [iot-net]
+
+volumes:
+  mongo-data:
+  spark-checkpoints:
+  kafka-data:
+  data-lake:
+  airflow-logs:
+
+networks:
+  iot-net:
+    driver: bridge
