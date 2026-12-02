@@ -22,9 +22,9 @@ app = FastAPI(title="API IoT", description="Consultation des agrégats, alertes 
 
 
 def numero(capteur_id):
-    """capteur-2 avant capteur-10."""
-    trouve = re.search(r"(\d+)$", capteur_id)
-    return (int(trouve.group(1)) if trouve else 0, capteur_id)
+    """capteur-2 avant capteur-10, et les capteurs de test (cas limites injectés) à la fin."""
+    trouve = re.search(r"^capteur-(\d+)$", capteur_id)
+    return (0, int(trouve.group(1)), "") if trouve else (1, 0, capteur_id)
 
 
 def page_de(curseur, page, taille):
