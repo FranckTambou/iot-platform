@@ -121,6 +121,20 @@ Pour montrer un échec du contrôle qualité et l'alerte Airflow : `docker compo
 
 Le workflow GitHub Actions (`.github/workflows/integration.yml`) rejoue toutes ces démonstrations à chaque push sur une machine neuve, ce qui vérifie aussi que `docker compose up --build` marche depuis un clone vide.
 
+### Résultats obtenus
+
+Première exécution complète sur GitHub Actions, le 2 décembre 2026 (machine neuve, environ 12 minutes de plateforme en marche) :
+
+| Vérification | Résultat |
+|---|---|
+| Utilisateurs | producteur et API `app` (uid 999), Spark `spark` (uid 185), Airflow `airflow` (uid 50000) : aucun service applicatif en root |
+| Topic | `iot.mesures`, 6 partitions, facteur de réplication 1 |
+| Cas limites | 25 vérifications sur 25 (détail dans `tests/trace_inject_edge_cases.log`) : les 6 retards de 5 à 45 s sont dans leurs fenêtres avec le bon nombre de mesures, les 3 retards de 90 à 150 s sont dans `mesures` mais dans aucune fenêtre, les 5 messages désordonnés sont tous comptés, les 3 messages envoyés deux fois comptent pour 3, les 5 messages malformés sont en DLQ avec la bonne raison, et le pic donne une alerte (écart 8,45 pour un seuil de 0,87) |
+| Reprise après `docker kill` | 0 clé en double avant et après ; les 270 fenêtres attendues autour de l'arrêt (30 couples, de 60 s avant à 30 s après) sont toutes là, avec 60 ou 61 mesures chacune : rien n'a été perdu pendant les 30 s d'arrêt |
+| Backfill rejoué deux fois | 90 consolidations (3 jours, 30 couples) avec la même empreinte aux deux passages, et un seul fichier Parquet par jour, au contenu identique |
+| Alertes | 14 alertes levées pendant l'exécution (une par pic injecté, aucune fausse alerte), dont 13 déjà passées à `resolue` |
+| Deux instances Spark | fenêtres complètes (60 mesures), aucune clé en double |
+
 ## 5. Note de décision d'architecture (ADR)
 
 Pour chaque choix : ce qu'on a décidé, pourquoi, et ce que ça coûte.
@@ -138,7 +152,13 @@ Pas de ZooKeeper : depuis Kafka 3.3, KRaft est prêt pour la production, et c'es
 ### 5.3 Clé de partitionnement `capteur_id`
 
 Toutes les mesures d'un capteur vont dans la même partition, dans l'ordre. C'est ce qui rend sûr le passage à plusieurs instances (voir 6.3).
-**Coût** : 10 capteurs sur 6 partitions, la répartition n'est pas égale (certaines partitions ont 1 capteur, d'autres 2 ou 3). Et on ne peut pas monter à plus de 10 consommateurs utiles, puisqu'il n'y a que 10 clés. Une clé plus fine (capteur + type) répartirait mieux, mais un capteur ne serait plus traité au même endroit.
+**Coût** : 10 clés sur 6 partitions, la répartition n'est pas égale. Avec le hachage murmur2 de Kafka (le même que celui du client Java, réglé dans le producteur), on obtient :
+
+| Partition | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| Capteurs | 1, 4, 5, 8 | 3, 6 | 2, 7 | 10 | aucun | 9 |
+
+On le voit dans la trace d'injection : la partition 0 avait reçu deux fois plus de messages que les partitions 1 et 2, et la 4 était vide. Avec deux instances Spark, l'une traite 6 capteurs et l'autre 4. On ne peut pas non plus dépasser 10 consommateurs utiles, puisqu'il n'y a que 10 clés. Une clé plus fine (capteur + type) répartirait mieux, mais les trois mesures d'un capteur ne seraient plus traitées au même endroit.
 
 ### 5.4 Image Spark
 
