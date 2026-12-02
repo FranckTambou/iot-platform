@@ -16,7 +16,6 @@ exactement le même état (voir README, décisions 5 et 6).
 import json
 import logging
 import os
-import re
 import socket
 import time
 from datetime import datetime, timezone
@@ -35,6 +34,8 @@ NB_PARTITIONS = int(os.getenv("KAFKA_PARTITIONS", "6"))
 MONGO_URL = os.getenv("MONGO_URL", "mongodb://service-db:27017/iot")
 CHECKPOINT_DIR = os.getenv("CHECKPOINT_DIR", "/checkpoints")
 NB_INSTANCES = int(os.getenv("SPARK_INSTANCES", "1"))
+PROJET = os.getenv("COMPOSE_PROJECT_NAME", "iot-platform")
+SERVICE = os.getenv("NOM_SERVICE", "service-spark")
 TRIGGER = os.getenv("SPARK_TRIGGER_S", "5") + " seconds"
 REPRISE_S = int(os.getenv("REPRISE_S", "180"))
 MAX_OFFSETS = os.getenv("MAX_OFFSETS_PAR_LOT", "20000")
@@ -285,18 +286,26 @@ SCHEMA = T.StructType([T.StructField(c, T.StringType()) for c in CHAMPS])
 def index_instance():
     """Numéro de cette instance (0, 1, ...) quand le service est scalé.
 
-    docker compose nomme les conteneurs iot-platform-service-spark-1, -2... Le DNS de Docker
-    renvoie ce nom pour l'adresse IP du conteneur. INSTANCE_INDEX permet de le forcer."""
+    docker compose nomme les conteneurs iot-platform-service-spark-1, -2... et le DNS de Docker
+    résout ces noms. On cherche lequel a la même adresse IP que ce conteneur. (La recherche
+    inverse sur l'IP ne marche pas : /etc/hosts renvoie l'identifiant du conteneur, pas son nom.)
+    INSTANCE_INDEX permet de forcer le numéro."""
     if os.getenv("INSTANCE_INDEX"):
         return int(os.environ["INSTANCE_INDEX"])
     try:
-        ip = socket.gethostbyname(socket.gethostname())
-        nom = socket.gethostbyaddr(ip)[0].split(".")[0]
-        trouve = re.search(r"-(\d+)$", nom)
-        if trouve:
-            return int(trouve.group(1)) - 1
+        mon_ip = socket.gethostbyname(socket.gethostname())
     except OSError as erreur:
-        log.warning("nom du conteneur introuvable : %s", erreur)
+        log.warning("adresse IP du conteneur introuvable : %s", erreur)
+        return None
+    for numero in range(1, NB_INSTANCES + 5):
+        nom = f"{PROJET}-{SERVICE}-{numero}"
+        try:
+            adresses = {info[4][0] for info in socket.getaddrinfo(nom, None)}
+        except socket.gaierror:
+            continue
+        if mon_ip in adresses:
+            return numero - 1
+    log.warning("aucun conteneur %s-%s-N n'a l'adresse %s", PROJET, SERVICE, mon_ip)
     return None
 
 
