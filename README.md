@@ -133,7 +133,8 @@ Première exécution complète sur GitHub Actions, le 2 décembre 2026 (machine 
 | Reprise après `docker kill` | 0 clé en double avant et après ; les 270 fenêtres attendues autour de l'arrêt (30 couples, de 60 s avant à 30 s après) sont toutes là, avec 60 ou 61 mesures chacune : rien n'a été perdu pendant les 30 s d'arrêt |
 | Backfill rejoué deux fois | 90 consolidations (3 jours, 30 couples) avec la même empreinte aux deux passages, et un seul fichier Parquet par jour, au contenu identique |
 | Alertes | 14 alertes levées pendant l'exécution (une par pic injecté, aucune fausse alerte), dont 13 déjà passées à `resolue` |
-| Deux instances Spark | fenêtres complètes (60 mesures), aucune clé en double |
+| Deux instances Spark | l'instance 0 lit les partitions 0, 2, 4 et l'instance 1 les partitions 1, 3, 5 ; fenêtres complètes (60 mesures), aucune clé en double (deuxième exécution, après correction de la détection du numéro d'instance) |
+| Batch contre streaming | écart maximal de 0,056 entre la moyenne du jour et la moyenne simple des fenêtres, 0,021 avec la moyenne pondérée (voir 6.4) |
 
 ## 5. Note de décision d'architecture (ADR)
 
@@ -271,7 +272,14 @@ Elles divergent, pour plusieurs raisons :
 - **doublons arrivés à plus d'une minute d'écart** : retirés de `mesures` par le `_id`, mais comptés deux fois dans les agrégats.
 - **historique** : les journées remplies pour le backfill n'ont pas d'agrégats du tout.
 
-Sur une journée régulière les deux moyennes sont très proches, l'écart vient surtout des bords et des fenêtres incomplètes.
+Mesuré avec `scripts/comparer_batch_streaming.sh` sur la journée du 2 décembre (environ 7 minutes de données, 30 couples) :
+
+| | Écart maximal avec la moyenne du batch |
+|---|---|
+| moyenne simple des fenêtres | 0,056 |
+| moyenne des fenêtres pondérée par leur nombre de mesures | 0,021 |
+
+Exemple pour capteur-1 / vibration : batch 55,2200, fenêtres 55,1895, fenêtres pondérées 55,2034. La pondération rattrape la plus grande partie de l'écart : c'est bien l'effet des fenêtres incomplètes (au début et à la fin de la période) qui pèsent autant que les pleines. Le reste vient des bords et du décalage de quelques secondes entre la lecture du DAG (820 mesures par couple) et celle des fenêtres, le flux ayant continué entre les deux. Sur une journée entière, les fenêtres incomplètes ne sont plus qu'aux deux bords et l'écart devient très faible, mais il ne s'annule pas.
 
 Pour un reporting réglementaire, je prendrais la consolidation batch : elle part de toutes les mesures brutes, retards compris, chacune comptée une fois. Elle est déterministe (bornes tirées de la date logique, tri fixe) et peut être recalculée à l'identique par un backfill si une donnée est corrigée. Le streaming sert à réagir vite (supervision, alertes), avec des chiffres provisoires.
 
