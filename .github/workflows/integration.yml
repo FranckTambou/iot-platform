@@ -40,6 +40,9 @@ jobs:
       - name: Backfill Airflow rejoué deux fois
         run: scripts/demo_backfill.sh
 
+      - name: Moyenne batch contre moyenne du streaming
+        run: scripts/comparer_batch_streaming.sh
+
       - name: Appels de l'API
         run: |
           curl -sf http://localhost:3001/api/capteurs | head -c 600; echo
