@@ -1,0 +1,34 @@
+# variables d'environnement (seul .env.example est versionné)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Node (front en bonus)
+node_modules/
+dist/
+
+# données produites par la plateforme
+checkpoints/
+data-lake/
+*.parquet
+spark-warehouse/
+metastore_db/
+derby.log
+
+# logs, sauf la trace d'injection demandée dans le rendu
+*.log
+!tests/trace_inject_edge_cases.log
+
+# éditeurs et système
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
