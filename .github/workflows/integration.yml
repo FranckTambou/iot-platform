@@ -1,0 +1,73 @@
+# Lance toute la plateforme sur une machine GitHub et rejoue les démonstrations de la soutenance.
+name: integration
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  plateforme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tests sans Docker
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Construction et démarrage
+        run: |
+          cp .env.example .env
+          docker compose build
+          docker compose up -d
+
+      - name: Attente des services
+        run: scripts/attendre.sh
+
+      - name: État de la plateforme
+        run: |
+          sleep 30
+          scripts/etat.sh
+          scripts/kafka_partition.sh 0 12
+
+      - name: Cas limites (watermark, doublons, DLQ, anomalie)
+        run: scripts/demo_cas_limites.sh
+
+      - name: Reprise après docker kill
+        run: scripts/demo_reprise.sh
+
+      - name: Backfill Airflow rejoué deux fois
+        run: scripts/demo_backfill.sh
+
+      - name: Appels de l'API
+        run: |
+          curl -sf http://localhost:3001/api/capteurs | head -c 600; echo
+          curl -sf "http://localhost:3001/api/capteurs/capteur-1/agregats?type=temperature&taille=2"; echo
+          curl -sf "http://localhost:3001/api/alertes?statut=resolue&taille=2"; echo
+          curl -sf "http://localhost:3001/api/consolidations?taille=3"; echo
+
+      - name: Passage à deux instances Spark
+        run: scripts/demo_scale.sh
+
+      - name: État final
+        if: always()
+        run: scripts/etat.sh
+
+      - name: Logs des services
+        if: always()
+        run: |
+          mkdir -p logs
+          for s in service-kafka service-kafka-init service-producer service-spark service-db service-airflow service-api; do
+            docker compose logs --no-color "$s" > "logs/$s.log" 2>&1 || true
+          done
+          docker compose exec -T service-airflow cat /opt/airflow/logs/alertes_airflow.log > logs/alertes_airflow.log 2>&1 || true
+          tail -n 40 logs/service-spark.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-et-trace
+          path: |
+            logs/
+            tests/trace_inject_edge_cases.log
