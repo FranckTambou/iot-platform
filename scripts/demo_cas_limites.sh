@@ -4,4 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-docker compose run --rm service-injecteur | tee tests/trace_inject_edge_cases.log
+# image construite avant, pour que la trace ne contienne que la sortie du script
+docker compose --profile outils build --quiet service-injecteur
+docker compose run --rm --no-deps service-injecteur | tee tests/trace_inject_edge_cases.log

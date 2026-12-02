@@ -1,0 +1,72 @@
+# Trace de tests/inject_edge_cases.py, exécuté par scripts/demo_cas_limites.sh sur GitHub Actions le 2026-12-02 (run 46984814907)
+
+Injection de cas limites dans iot.mesures à 22:28:40.268 UTC (seuil pic temperature : 6.0 pour les anomalies du producteur)
+
+cas             clé / capteur                event_time     retard part.   offset  attendu
+retard          capteur-test-retard          22:28:35.268      5 s     1      954  intégré (retard 5 s < 1 min)
+retard          capteur-test-retard          22:28:28.268     12 s     1      955  intégré (retard 12 s < 1 min)
+retard          capteur-test-retard          22:28:20.268     20 s     1      956  intégré (retard 20 s < 1 min)
+retard          capteur-test-retard          22:28:12.268     28 s     1      957  intégré (retard 28 s < 1 min)
+retard          capteur-test-retard          22:28:03.268     37 s     1      958  intégré (retard 37 s < 1 min)
+retard          capteur-test-retard          22:27:55.268     45 s     1      959  intégré (retard 45 s < 1 min)
+hors_watermark  capteur-test-hors-watermark  22:27:10.268     90 s     2      954  écarté des agrégats (retard 90 s > 1 min), gardé dans mesures
+hors_watermark  capteur-test-hors-watermark  22:26:40.268    120 s     2      955  écarté des agrégats (retard 120 s > 1 min), gardé dans mesures
+hors_watermark  capteur-test-hors-watermark  22:26:10.268    150 s     2      956  écarté des agrégats (retard 150 s > 1 min), gardé dans mesures
+desordre        capteur-test-desordre        22:28:38.268      2 s     4        0  intégré malgré l'ordre d'arrivée
+desordre        capteur-test-desordre        22:28:31.268      9 s     4        1  intégré malgré l'ordre d'arrivée
+desordre        capteur-test-desordre        22:28:36.268      4 s     4        2  intégré malgré l'ordre d'arrivée
+desordre        capteur-test-desordre        22:28:33.268      7 s     4        3  intégré malgré l'ordre d'arrivée
+desordre        capteur-test-desordre        22:28:39.268      1 s     4        4  intégré malgré l'ordre d'arrivée
+doublon         capteur-test-doublon         22:28:37.268      3 s     2      957  copie 1/2, compté une seule fois
+doublon         capteur-test-doublon         22:28:37.268      3 s     2      958  copie 2/2, compté une seule fois
+doublon         capteur-test-doublon         22:28:38.268      2 s     2      959  copie 1/2, compté une seule fois
+doublon         capteur-test-doublon         22:28:38.268      2 s     2      960  copie 2/2, compté une seule fois
+doublon         capteur-test-doublon         22:28:39.268      1 s     2      961  copie 1/2, compté une seule fois
+doublon         capteur-test-doublon         22:28:39.268      1 s     2      962  copie 2/2, compté une seule fois
+malforme        capteur-1 (malformé)         -                   -     0     1908  dlq, raison json_invalide
+malforme        capteur-1 (malformé)         -                   -     0     1909  dlq, raison champ_manquant:valeur
+malforme        capteur-1 (malformé)         -                   -     0     1910  dlq, raison valeur_non_numerique
+malforme        capteur-1 (malformé)         -                   -     0     1911  dlq, raison champ_manquant:event_time
+malforme        capteur-1 (malformé)         -                   -     0     1912  dlq, raison type_inconnu
+anomalie        capteur-5                    22:28:40.268      0 s     0     1913  alerte active (|v - moyenne| > 2 écarts-types)
+
+Attente de 30 s (quelques micro-lots Spark), puis vérification dans MongoDB
+
+-- retard
+  [OK] mesures : 6 document(s) pour 6 message(s) envoyé(s), 6 attendu(s)
+  [OK] fenêtre 22:27:30.000-22:28:00.000 : 1 mesure(s), 1 attendue(s), moyenne 25.00
+  [OK] fenêtre 22:27:40.000-22:28:10.000 : 2 mesure(s), 2 attendue(s), moyenne 24.50
+  [OK] fenêtre 22:27:50.000-22:28:20.000 : 3 mesure(s), 3 attendue(s), moyenne 24.00
+  [OK] fenêtre 22:28:00.000-22:28:30.000 : 4 mesure(s), 4 attendue(s), moyenne 22.50
+  [OK] fenêtre 22:28:10.000-22:28:40.000 : 4 mesure(s), 4 attendue(s), moyenne 21.50
+  [OK] fenêtre 22:28:20.000-22:28:50.000 : 3 mesure(s), 3 attendue(s), moyenne 21.00
+  [OK] fenêtre 22:28:30.000-22:29:00.000 : 1 mesure(s), 1 attendue(s), moyenne 20.00
+
+-- desordre
+  [OK] mesures : 5 document(s) pour 5 message(s) envoyé(s), 5 attendu(s)
+  [OK] fenêtre 22:28:10.000-22:28:40.000 : 5 mesure(s), 5 attendue(s), moyenne 52.00
+  [OK] fenêtre 22:28:20.000-22:28:50.000 : 5 mesure(s), 5 attendue(s), moyenne 52.00
+  [OK] fenêtre 22:28:30.000-22:29:00.000 : 5 mesure(s), 5 attendue(s), moyenne 52.00
+
+-- doublon
+  [OK] mesures : 3 document(s) pour 6 message(s) envoyé(s), 3 attendu(s)
+  [OK] fenêtre 22:28:10.000-22:28:40.000 : 3 mesure(s), 3 attendue(s), moyenne 46.00
+  [OK] fenêtre 22:28:20.000-22:28:50.000 : 3 mesure(s), 3 attendue(s), moyenne 46.00
+  [OK] fenêtre 22:28:30.000-22:29:00.000 : 3 mesure(s), 3 attendue(s), moyenne 46.00
+
+-- hors_watermark
+  [OK] event_time 22:27:10.268 : dans mesures = True, fenêtres d'agrégat = 0 (0 attendu)
+  [OK] event_time 22:26:40.268 : dans mesures = True, fenêtres d'agrégat = 0 (0 attendu)
+  [OK] event_time 22:26:10.268 : dans mesures = True, fenêtres d'agrégat = 0 (0 attendu)
+
+-- malforme
+  [OK] partition 0 offset 1908 : dlq raison = json_invalide (attendu json_invalide)
+  [OK] partition 0 offset 1909 : dlq raison = champ_manquant:valeur (attendu champ_manquant:valeur)
+  [OK] partition 0 offset 1910 : dlq raison = valeur_non_numerique (attendu valeur_non_numerique)
+  [OK] partition 0 offset 1911 : dlq raison = champ_manquant:event_time (attendu champ_manquant:event_time)
+  [OK] partition 0 offset 1912 : dlq raison = type_inconnu (attendu type_inconnu)
+
+-- anomalie
+  [OK] alerte active : valeur 33.652, référence moyenne 25.20, écart-type 0.433 sur 60 mesures, écart 8.45 > seuil 0.87
+
+Bilan : 25/25 vérifications réussies
