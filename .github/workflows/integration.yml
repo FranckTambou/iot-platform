@@ -4,6 +4,8 @@ name: integration
 on:
   push:
     branches: [main]
+    # la doc et la config du Codespace ne changent rien à la plateforme
+    paths-ignore: ["**.md", "docs/**", ".devcontainer/**"]
   workflow_dispatch:
 
 jobs:
