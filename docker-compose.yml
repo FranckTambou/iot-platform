@@ -131,7 +131,7 @@ services:
       - |
         airflow db migrate
         airflow users create --username "$$AIRFLOW_ADMIN_USER" --password "$$AIRFLOW_ADMIN_PASSWORD" \
-          --firstname Admin --lastname IoT --role Admin --email admin@example.org || true
+          --firstname Franck --lastname Tambou --role Admin --email admin@example.org || true
         airflow scheduler &
         exec airflow webserver --port 8080
     volumes:
