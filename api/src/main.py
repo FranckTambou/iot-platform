@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import RedirectResponse
 from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.errors import PyMongoError
 
@@ -29,6 +30,12 @@ def numero(capteur_id):
 
 def page_de(curseur, page, taille):
     return list(curseur.skip((page - 1) * taille).limit(taille))
+
+
+@app.get("/", include_in_schema=False)
+def accueil():
+    """La racine renvoie vers la documentation interactive."""
+    return RedirectResponse(url="docs")
 
 
 @app.get("/health")
