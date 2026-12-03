@@ -33,12 +33,14 @@ TOPIC = os.getenv("KAFKA_TOPIC", "iot.mesures")
 NB_PARTITIONS = int(os.getenv("KAFKA_PARTITIONS", "6"))
 MONGO_URL = os.getenv("MONGO_URL", "mongodb://service-db:27017/iot")
 CHECKPOINT_DIR = os.getenv("CHECKPOINT_DIR", "/checkpoints")
-NB_INSTANCES = int(os.getenv("SPARK_INSTANCES", "1"))
 PROJET = os.getenv("COMPOSE_PROJECT_NAME", "iot-platform")
 SERVICE = os.getenv("NOM_SERVICE", "service-spark")
 TRIGGER = os.getenv("SPARK_TRIGGER_S", "5") + " seconds"
 REPRISE_S = int(os.getenv("REPRISE_S", "180"))
 MAX_OFFSETS = os.getenv("MAX_OFFSETS_PAR_LOT", "20000")
+# toutes les VERIF_S secondes : on recompte les instances et on met à jour le fichier du healthcheck
+VERIF_S = 10
+VIVANT = "/tmp/vivant"
 
 TYPES = ("temperature", "humidite", "vibration")
 CHAMPS = ("capteur_id", "type", "valeur", "event_time")
@@ -283,45 +285,53 @@ def ecrire_agregats(df, batch_id):
 SCHEMA = T.StructType([T.StructField(c, T.StringType()) for c in CHAMPS])
 
 
-def index_instance():
-    """Numéro de cette instance (0, 1, ...) quand le service est scalé.
+def instances():
+    """Rang de cette instance (0, 1, ...) et nombre d'instances du service en marche.
 
     docker compose nomme les conteneurs iot-platform-service-spark-1, -2... et le DNS de Docker
-    résout ces noms. On cherche lequel a la même adresse IP que ce conteneur. (La recherche
-    inverse sur l'IP ne marche pas : /etc/hosts renvoie l'identifiant du conteneur, pas son nom.)
-    INSTANCE_INDEX permet de forcer le numéro."""
-    if os.getenv("INSTANCE_INDEX"):
-        return int(os.environ["INSTANCE_INDEX"])
+    résout le nom de chaque conteneur démarré. On essaie les noms 1 à NB_PARTITIONS (plus
+    d'instances que de partitions ne servirait à rien) : ceux qui répondent donnent le nombre
+    d'instances, et la position de celui qui a l'adresse IP de ce conteneur donne son rang.
+    (La recherche inverse sur l'IP ne marche pas : /etc/hosts renvoie l'identifiant du
+    conteneur, pas son nom.) Rang None si ce conteneur n'est pas dans la liste."""
     try:
         mon_ip = socket.gethostbyname(socket.gethostname())
     except OSError as erreur:
         log.warning("adresse IP du conteneur introuvable : %s", erreur)
-        return None
-    for numero in range(1, NB_INSTANCES + 5):
-        nom = f"{PROJET}-{SERVICE}-{numero}"
+        return None, 1
+    en_marche = []
+    for numero in range(1, NB_PARTITIONS + 1):
         try:
-            adresses = {info[4][0] for info in socket.getaddrinfo(nom, None)}
+            en_marche.append({info[4][0] for info in socket.getaddrinfo(f"{PROJET}-{SERVICE}-{numero}", None)})
         except socket.gaierror:
             continue
-        if mon_ip in adresses:
-            return numero - 1
-    log.warning("aucun conteneur %s-%s-N n'a l'adresse %s", PROJET, SERVICE, mon_ip)
-    return None
+    rang = next((i for i, adresses in enumerate(en_marche) if mon_ip in adresses), None)
+    return rang, max(len(en_marche), 1)
 
 
 def partitions_attribuees():
-    """Partitions lues par cette instance : toutes s'il n'y en a qu'une, sinon p % n == index.
+    """Partitions lues par cette instance : toutes si elle est seule, sinon celles où p % n == rang.
 
     Le connecteur Kafka de Spark ne partage pas les partitions entre plusieurs applications
-    comme un groupe de consommateurs : on fait le partage nous-mêmes."""
-    if NB_INSTANCES <= 1:
-        return None
-    index = index_instance()
-    if index is None or index >= NB_INSTANCES:
-        log.warning("numéro d'instance inconnu : cette instance lit toutes les partitions "
+    comme un groupe de consommateurs : on fait le partage nous-mêmes. Rien à déclarer :
+    docker compose up --scale service-spark=2 suffit, chaque instance compte les autres."""
+    rang, nombre = instances()
+    if nombre <= 1:
+        return None, rang, nombre
+    if rang is None:
+        log.warning("rang d'instance inconnu : cette instance lit toutes les partitions "
                     "(résultat toujours juste grâce aux écritures idempotentes, mais travail en double)")
-        return None
-    return [p for p in range(NB_PARTITIONS) if p % NB_INSTANCES == index]
+        return None, rang, nombre
+    return [p for p in range(NB_PARTITIONS) if p % nombre == rang], rang, nombre
+
+
+def marquer_vivant():
+    """Le healthcheck du conteneur vérifie que ce fichier a été touché il y a moins d'une minute."""
+    try:
+        with open(VIVANT, "w") as fichier:
+            fichier.write(str(int(time.time())))
+    except OSError as erreur:
+        log.warning("fichier %s impossible à écrire : %s", VIVANT, erreur)
 
 
 def lire_kafka(spark, partitions):
@@ -435,12 +445,23 @@ def demarrer_agregats(spark, partitions):
             .start())
 
 
+def surveiller(spark, partitions):
+    """Attend qu'une requête s'arrête. Toutes les VERIF_S secondes, signale au healthcheck que les
+    deux requêtes tournent, et regarde si des instances sont apparues ou parties.
+    Renvoie True si la répartition des partitions a changé : il faut relancer les requêtes."""
+    while not spark.streams.awaitAnyTermination(VERIF_S):
+        if len(spark.streams.active) == 2:
+            marquer_vivant()
+        nouvelles, rang, nombre = partitions_attribuees()
+        if nouvelles != partitions:
+            log.info("%d instance(s) en marche maintenant : nouvelle répartition des partitions", nombre)
+            return True
+    return False
+
+
 def main():
     attendre_mongo()
     creer_index()
-    partitions = partitions_attribuees()
-    log.info("instance %s sur %d, partitions lues : %s", index_instance(), NB_INSTANCES,
-             "toutes" if partitions is None else partitions)
 
     spark = (SparkSession.builder
              .appName("iot-streaming")
@@ -452,16 +473,26 @@ def main():
 
     pause = 5
     while True:
+        partitions, rang, nombre = partitions_attribuees()
+        log.info("instance %s sur %d, partitions lues : %s", rang, nombre,
+                 "toutes" if partitions is None else partitions)
+        nouvelle_repartition = False
         try:
             demarrer_mesures(spark, partitions)
             demarrer_agregats(spark, partitions)
-            spark.streams.awaitAnyTermination()
+            nouvelle_repartition = surveiller(spark, partitions)
+            if not nouvelle_repartition:
+                log.error("une requête s'est arrêtée sans erreur")
         except Exception as erreur:  # une requête est tombée (Kafka ou MongoDB coupé trop longtemps)
             log.error("requête arrêtée : %s", erreur)
         # on arrête tout et on relance depuis les checkpoints : le lot en cours sera rejoué
         for requete in spark.streams.active:
             requete.stop()
         spark.streams.resetTerminated()
+        if nouvelle_repartition:
+            # chaque ensemble de partitions a son checkpoint : relance tout de suite, sans pause
+            pause = 5
+            continue
         log.info("redémarrage des requêtes dans %ss", pause)
         time.sleep(pause)
         pause = min(pause * 2, 60)

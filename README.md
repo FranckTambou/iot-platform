@@ -202,8 +202,8 @@ Avec un bruit gaussien, la règle des 2 écarts-types sonne sur 4,6 % des valeur
 
 ### 5.11 Plusieurs instances Spark
 
-Le connecteur Kafka de Spark ne partage pas les partitions entre applications comme un groupe de consommateurs : deux applications qui s'abonnent au topic lisent chacune tout. On fait donc le partage nous-mêmes : avec `SPARK_INSTANCES=2`, l'instance n lit les partitions p telles que p % 2 = n (option `assign`). Le numéro vient du nom du conteneur donné par docker compose (`...-service-spark-1`, `-2`), que le DNS de Docker renvoie. Chaque ensemble de partitions a son propre checkpoint.
-**Coût** : il faut déclarer le nombre d'instances (`SPARK_INSTANCES=2 docker compose up -d --scale service-spark=2`). Au changement, la nouvelle répartition démarre un nouveau checkpoint qui relit les 3 dernières minutes du topic ; les fenêtres recalculées en partie ne remplacent pas les bonnes (5.6). Si le numéro d'instance est introuvable, l'instance lit tout : le résultat reste juste grâce aux upserts, mais le travail est fait deux fois.
+Le connecteur Kafka de Spark ne partage pas les partitions entre applications comme un groupe de consommateurs : deux applications qui s'abonnent au topic lisent chacune tout. On fait donc le partage nous-mêmes. docker compose nomme les conteneurs `iot-platform-service-spark-1`, `-2`..., et le DNS de Docker résout le nom de chaque conteneur en marche. Chaque instance essaie ces noms : ceux qui répondent donnent le nombre n d'instances, et celui qui a sa propre adresse IP donne son rang. L'instance de rang r lit les partitions p telles que p % n = r (option `assign`). Elle refait ce compte toutes les 10 s : quand on passe de 1 à 2 instances, celle qui tournait déjà voit arriver la deuxième et relance ses requêtes sur sa moitié. Il n'y a rien à déclarer, `docker compose up -d --scale service-spark=2` suffit. Chaque ensemble de partitions a son propre checkpoint, donc deux instances n'écrivent jamais dans le même.
+**Coût** : au changement, la nouvelle répartition démarre un nouveau checkpoint qui relit les 3 dernières minutes du topic ; les fenêtres recalculées en partie ne remplacent pas les bonnes (5.6). Pendant les quelques secondes du changement, une partition peut être lue par les deux instances : le résultat reste juste grâce aux upserts, seul le travail est fait deux fois. Au-delà de 6 instances (le nombre de partitions), les suivantes n'auraient rien à lire.
 
 ### 5.12 MongoDB : collections classiques plutôt que time series
 
@@ -296,7 +296,7 @@ Le sens `-1` correspond au tri de l'API, mais pour un index sur un seul champ de
 - **Règle de ±2σ** : elle suppose un signal propre. Sur de vrais capteurs (bruit gaussien) elle sonnerait sur 4,6 % des valeurs, et un pic gonfle l'écart-type des fenêtres suivantes, ce qui masque un deuxième pic proche. Piste : z-score robuste (médiane et MAD) ou moyenne mobile exponentielle (EWMA).
 - **Un seul broker Kafka**, pas de réplication (5.1).
 - **Airflow en SQLite / SequentialExecutor** (5.13).
-- **Nombre d'instances Spark à déclarer** à la main (5.11). Piste : un vrai cluster Spark, ou un consommateur Kafka classique avec groupe de consommateurs pour la partie la plus simple.
+- **Partage des partitions fait à la main** (5.11) : il repose sur les noms des conteneurs de docker compose et ne marcherait pas tel quel ailleurs. Piste : un vrai cluster Spark, ou un consommateur Kafka classique avec groupe de consommateurs pour la partie la plus simple.
 - **Référence d'anomalie** : une valeur en retard qui arrive après un test ne le refait pas.
 - **Rétention** : `mesures` grossit sans fin (5 millions de documents par jour). Piste : TTL sur `mesures` après consolidation, le Parquet servant d'archive.
 - **Sécurité** : pas d'authentification sur MongoDB, Kafka et l'API, et des identifiants Airflow par défaut. Acceptable sur un réseau Docker local, pas au-delà.

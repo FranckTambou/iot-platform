@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Partie 3.4 : passage à deux instances Spark. Chaque instance lit la moitié des partitions,
-# donc tous les messages d'un capteur restent dans la même instance.
+# Partie 3.4 : passage à deux instances Spark avec la commande du sujet, sans rien déclarer.
+# Chaque instance compte les autres (DNS de Docker) et lit la moitié des partitions : tous les
+# messages d'un capteur restent dans la même instance. L'instance déjà en marche le voit en 10 s.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mongo() { docker compose exec -T service-db mongosh iot --quiet --eval "$1"; }
 
-echo "1) SPARK_INSTANCES=2 docker compose up -d --scale service-spark=2"
-SPARK_INSTANCES=2 docker compose up -d --no-deps --scale service-spark=2 service-spark
-sleep 30
+echo "1) docker compose up -d --scale service-spark=2"
+docker compose up -d --scale service-spark=2
+sleep 45
 for c in $(docker compose ps -q service-spark); do
   echo "   $(docker inspect --format '{{.Name}}' "$c") : $(docker logs "$c" 2>&1 | grep 'partitions lues' | tail -n1 | sed 's/.*: instance/instance/')"
 done
@@ -29,4 +30,4 @@ mongo "
         + r.max + ' mesures (60 attendues), ' + (doubles.length ? doubles[0].x : 0) + ' clé en double');
 "
 
-echo "3) Pour revenir à une instance : SPARK_INSTANCES=1 docker compose up -d --scale service-spark=1 service-spark"
+echo "3) Pour revenir à une instance : docker compose up -d --scale service-spark=1"
