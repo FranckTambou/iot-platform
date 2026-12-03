@@ -61,6 +61,14 @@ services:
       - PERIODE_MS=${PERIODE_MS:-500}
       - ANOMALIE_PERIODE_S=${ANOMALIE_PERIODE_S:-40}
       - SIMULATION_GRAINE=${SIMULATION_GRAINE:-42}
+    # sain si des messages ont été livrés à Kafka dans les 30 dernières secondes
+    # (le producteur touche /tmp/vivant après chaque série de livraisons confirmées)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/vivant') > 30)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     depends_on:
       service-kafka: { condition: service_healthy }
       service-kafka-init: { condition: service_completed_successfully }
@@ -82,6 +90,14 @@ services:
     volumes:
       # les offsets Kafka lus et l'état des fenêtres survivent à un docker kill ou à une reconstruction
       - spark-checkpoints:/checkpoints
+    # sain si les deux requêtes (mesures et agrégats) tournaient il y a moins d'une minute ;
+    # démarrage long : JVM, puis relecture des 3 dernières minutes du topic
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/vivant') > 60)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
     depends_on:
       service-kafka: { condition: service_healthy }
       service-kafka-init: { condition: service_completed_successfully }

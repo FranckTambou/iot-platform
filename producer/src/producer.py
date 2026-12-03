@@ -28,6 +28,16 @@ log = logging.getLogger("producer")
 
 en_marche = True
 compteurs = {"envoyes": 0, "erreurs": 0}
+# le healthcheck du conteneur vérifie que ce fichier a été touché il y a moins de 30 s
+VIVANT = "/tmp/vivant"
+
+
+def marquer_vivant():
+    try:
+        with open(VIVANT, "w") as fichier:
+            fichier.write(str(int(time.time())))
+    except OSError as erreur:
+        log.warning("fichier %s impossible à écrire : %s", VIVANT, erreur)
 
 
 def arreter(signum, frame):
@@ -101,6 +111,7 @@ def main():
     prochain = time.monotonic()
     prochaine_anomalie = time.monotonic() + ANOMALIE_PERIODE_S
     dernier_bilan = time.monotonic()
+    livres_au_dernier_signal, dernier_signal = 0, 0.0
 
     while en_marche:
         anomalie = None
@@ -123,6 +134,11 @@ def main():
                     log.info("anomalie injectée : %s %s = %s (event_time %d)",
                              capteur_id, type_mesure, mesure["valeur"], event_time)
         producteur.poll(0)
+
+        # sain = des messages ont vraiment été livrés à Kafka depuis le dernier signal
+        if time.monotonic() - dernier_signal >= 5 and compteurs["envoyes"] > livres_au_dernier_signal:
+            marquer_vivant()
+            livres_au_dernier_signal, dernier_signal = compteurs["envoyes"], time.monotonic()
 
         if time.monotonic() - dernier_bilan >= 60:
             log.info("bilan : %d messages livrés, %d erreurs", compteurs["envoyes"], compteurs["erreurs"])
