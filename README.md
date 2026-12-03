@@ -2,7 +2,7 @@
 
 Pipeline de données pour 10 capteurs simulés (température, humidité, vibration) : ingestion dans Kafka, agrégats par fenêtres glissantes avec Spark Structured Streaming, détection d'anomalies, stockage dans MongoDB, consolidation quotidienne orchestrée par Airflow, et une API REST pour consulter le tout.
 
-Projet réalisé seul par Franck Kevin Tambou.
+Projet réalisé par Franck Kevin TAMBOU NGUEMO.
 
 ## Sommaire
 
